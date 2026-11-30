@@ -13,6 +13,11 @@
   const jsonCache = new Map();
   const dataUrlSizeCache = new Map();
   const DICT_CACHE = 'snap-vocab-ipad-v3';
+  const OCR_ASSETS = {
+    workerPath: 'https://fastly.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js',
+    corePath: 'https://fastly.jsdelivr.net/npm/tesseract.js-core@7.0.0/tesseract-core-lstm.wasm.js',
+    langPath: 'https://unpkg.com/@tesseract.js-data/eng@1.0.0/4.0.0_best_int',
+  };
   const DICT_CORE_ASSETS = [
     'data/catalog.json',
     'data/forms.json.gz',
@@ -1099,11 +1104,10 @@
     if (ocrWorker) return ocrWorker;
     if (!ocrWorkerPromise) {
       ocrWorkerPromise = window.Tesseract.createWorker('eng', 1, {
-        workerPath: new URL('vendor/tesseract/worker.min.js', BASE).href,
-        // 固定使用标准 LSTM 内核：部分 iPad Safari 在 GitHub Pages 上加载
-        // Relaxed SIMD 内核会卡在 0%，标准版本兼容性更稳。
-        corePath: new URL('vendor/tesseract-core/tesseract-core-lstm.wasm.js', BASE).href,
-        langPath: new URL('vendor/tesseract-lang', BASE).href,
+        workerPath: OCR_ASSETS.workerPath,
+        // CDN 提供正确 MIME 与更快的分发；固定使用标准 LSTM 内核以兼容旧款 iPad。
+        corePath: OCR_ASSETS.corePath,
+        langPath: OCR_ASSETS.langPath,
         gzip: true,
         logger: (message) => {
           if (message.status && window.__snapIpadBridge?.setProgress) {
