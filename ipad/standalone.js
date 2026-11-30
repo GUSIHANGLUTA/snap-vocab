@@ -1100,7 +1100,9 @@
     if (!ocrWorkerPromise) {
       ocrWorkerPromise = window.Tesseract.createWorker('eng', 1, {
         workerPath: new URL('vendor/tesseract/worker.min.js', BASE).href,
-        corePath: new URL('vendor/tesseract-core', BASE).href,
+        // 固定使用标准 LSTM 内核：部分 iPad Safari 在 GitHub Pages 上加载
+        // Relaxed SIMD 内核会卡在 0%，标准版本兼容性更稳。
+        corePath: new URL('vendor/tesseract-core/tesseract-core-lstm.wasm.js', BASE).href,
         langPath: new URL('vendor/tesseract-lang', BASE).href,
         gzip: true,
         logger: (message) => {
