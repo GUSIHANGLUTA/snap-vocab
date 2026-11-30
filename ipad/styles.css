@@ -363,6 +363,13 @@ ul { padding: 0; list-style: none; }
   border: 1px solid #e6e9ef;
 }
 .chip.lemma { background: #fff7e6; border-color: #f6e0b0; color: #8a5a00; }
+.chip.lemma-action {
+  border-style: dashed;
+  cursor: pointer;
+  font-family: inherit;
+  line-height: inherit;
+}
+.chip.lemma-action:hover { background: #fff1cf; border-style: solid; }
 .chip.origin { background: #ecf2ff; border-color: #c9d9fb; color: #1d4ed8; }
 .chip.fix { background: #e9f7ef; border-color: #c9ecd8; color: #0b7a45; display: inline-flex; align-items: center; gap: 6px; }
 .chip.guess {

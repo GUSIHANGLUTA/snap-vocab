@@ -206,12 +206,13 @@ async function main() {
     return !tabbar.hidden && getComputedStyle(tabbar).display !== 'none' && tabbar.getBoundingClientRect().height > 40;
   })()`);
   check('底部标签栏可见', Boolean(tabbarShown));
-  const onlyShot = await evaluate(`(() => {
+  const sameScreen = await evaluate(`(() => {
     const shot = document.querySelector('#paneShot').getBoundingClientRect();
     const words = document.querySelector('#paneWords');
-    return shot.height > 200 && words.offsetParent === null;
+    const book = document.querySelector('#paneBook');
+    return shot.height > 200 && words.offsetParent !== null && book.offsetParent === null;
   })()`);
-  check('只显示截图这一栏', Boolean(onlyShot));
+  check('截图与选词同屏显示', Boolean(sameScreen));
   const noOverflow = await evaluate(`document.documentElement.scrollWidth <= window.innerWidth + 1`);
   check('没有横向溢出', Boolean(noOverflow), await evaluate(`document.documentElement.scrollWidth + '/' + window.innerWidth`));
   check(
@@ -244,20 +245,18 @@ async function main() {
       const badge = document.querySelector('#tabWordsCount');
       return !badge.hidden && badge.textContent === '1';
     })()`));
-    check('出现悬浮「查看选词」', await evaluate(`!document.querySelector('#peekBtn').hidden`));
+    check(
+      '选词后截图和词卡仍同屏',
+      await evaluate(`document.querySelector('#paneShot').offsetParent !== null && document.querySelector('#paneWords').offsetParent !== null`),
+    );
     const spoken = await evaluate(`window.__spokenWords ?? []`);
     check('iPad 上选中即发音', Array.isArray(spoken) && spoken.includes('consolidation'), JSON.stringify(spoken));
   }
 
   console.log('\n3) 标签切换');
-  await tap(
-    (await evaluate(`(() => { const r = document.querySelector('#peekBtn').getBoundingClientRect(); return Math.round(r.left + r.width / 2); })()`)),
-    (await evaluate(`(() => { const r = document.querySelector('#peekBtn').getBoundingClientRect(); return Math.round(r.top + r.height / 2); })()`)),
-  );
-  await sleep(500);
-  const wordsVisible = await evaluate(`document.querySelector('#paneWords').offsetParent !== null && document.querySelector('#paneShot').offsetParent === null`);
-  check('点悬浮按钮切到「选词」', Boolean(wordsVisible));
-  check('选词页能看到卡片', await evaluate(`document.querySelectorAll('#cards .card').length === 1`));
+  const wordsVisible = await evaluate(`document.querySelector('#paneWords').offsetParent !== null && document.querySelector('#paneShot').offsetParent !== null`);
+  check('「同屏学习」同时显示截图和选词', Boolean(wordsVisible));
+  check('选词区能看到卡片', await evaluate(`document.querySelectorAll('#cards .card').length === 1`));
   check(
     '选词页有「自动发音」开关',
     await evaluate(`(() => {
@@ -270,9 +269,12 @@ async function main() {
   await evaluate(`document.querySelector('#tabbar .tab[data-pane="book"]').click()`);
   await sleep(400);
   check('切到「生词本」', await evaluate(`document.querySelector('#paneBook').offsetParent !== null`));
-  await evaluate(`document.querySelector('#tabbar .tab[data-pane="shot"]').click()`);
+  await evaluate(`document.querySelector('#tabbar .tab[data-pane="study"]').click()`);
   await sleep(400);
-  check('切回「截图」', await evaluate(`document.querySelector('#paneShot').offsetParent !== null`));
+  check(
+    '切回「同屏学习」',
+    await evaluate(`document.querySelector('#paneShot').offsetParent !== null && document.querySelector('#paneWords').offsetParent !== null`),
+  );
 
   console.log('\n4) 旋转到横屏 1180×820');
   await setViewport(1180, 820);

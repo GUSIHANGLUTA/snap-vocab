@@ -113,7 +113,14 @@ function blobToDataUrl(blob) {
 }
 
 function clampWord(word) {
-  return String(word).trim().replace(/\s+/g, ' ');
+  return String(word)
+    .normalize('NFKC')
+    .replace(/[\u2018\u2019\u02bc`]/g, "'")
+    .trim()
+    .replace(/^[^A-Za-z]+/, '')
+    .replace(/[^A-Za-z]+$/, '')
+    .replace(/^[-]+|[-]+$/g, '')
+    .replace(/\s+/g, ' ');
 }
 
 /* ------------------------------ 平板 / 手机布局 ------------------------------ */
@@ -380,8 +387,26 @@ async function buildOcrPayload(img, { invert }) {
 
 /* ------------------------------ 多张截图的临时记忆 ------------------------------ */
 
+const pageSaveTimers = new Map();
+let pageSaveErrorShown = false;
+
+function pagePersistence() {
+  return window.__snapPagePersistence ?? null;
+}
+
 function activeImage() {
   return state.images.find((record) => record.id === state.activeId) ?? null;
+}
+
+function syncActiveRecord(record) {
+  if (!record) return;
+  record.ocr = state.ocr;
+  record.inverted = state.image.inverted;
+  record.selected = state.selected;
+  record.results = state.results;
+  record.addedKeys = state.addedKeys;
+  record.pendingKeys = state.pendingKeys;
+  record.info = $('#ocrInfo').textContent;
 }
 
 function createImageRecord(dataUrl, width, height) {
@@ -397,20 +422,129 @@ function createImageRecord(dataUrl, width, height) {
     results: new Map(),
     addedKeys: new Set(),
     pendingKeys: new Set(),
+    createdAt: new Date().toISOString(),
+    order: state.images.length,
   };
+}
+
+/** 把页面状态转成可写入 IndexedDB 的普通对象，避免不同 Safari 版本对 Map/Set 的支持差异。 */
+function serializePageRecord(record) {
+  return {
+    id: record.id,
+    dataUrl: record.dataUrl,
+    width: record.width,
+    height: record.height,
+    ocr: record.ocr,
+    info: record.info,
+    inverted: record.inverted,
+    selected: [...record.selected.entries()],
+    results: [...record.results.entries()],
+    addedKeys: [...record.addedKeys],
+    createdAt: record.createdAt,
+    order: record.order,
+    savedAt: new Date().toISOString(),
+  };
+}
+
+/** 恢复历史页面时清理旧数据里的首尾标点，并重建内存里的 Map/Set。 */
+function hydratePageRecord(raw) {
+  const selected = new Map();
+  const rawSelected = raw.selected instanceof Map ? [...raw.selected] : raw.selected ?? [];
+  for (const item of rawSelected) {
+    if (!Array.isArray(item) || !item[1]) continue;
+    const pick = item[1];
+    const word = clampWord(pick.word ?? item[0]);
+    const key = wkey(word);
+    if (!key) continue;
+    selected.set(key, {
+      ...pick,
+      word,
+      original: clampWord(pick.original ?? word),
+      result: null,
+    });
+  }
+
+  const results = new Map();
+  const rawResults = raw.results instanceof Map ? [...raw.results] : raw.results ?? [];
+  for (const item of rawResults) {
+    if (!Array.isArray(item) || !item[1]) continue;
+    const result = item[1];
+    const key = wkey(result.word ?? item[0]);
+    if (key) results.set(key, result);
+  }
+
+  const addedKeys = new Set(
+    (raw.addedKeys instanceof Set ? [...raw.addedKeys] : raw.addedKeys ?? [])
+      .map((key) => wkey(key))
+      .filter(Boolean),
+  );
+
+  return {
+    id: raw.id,
+    dataUrl: raw.dataUrl,
+    width: Number(raw.width) || 0,
+    height: Number(raw.height) || 0,
+    ocr: raw.ocr ?? null,
+    info: raw.info ?? '等待识别…',
+    inverted: Boolean(raw.inverted),
+    selected,
+    results,
+    addedKeys,
+    pendingKeys: new Set(),
+    createdAt: raw.createdAt ?? new Date().toISOString(),
+    order: Number.isFinite(raw.order) ? raw.order : 0,
+  };
+}
+
+function schedulePageSave(record = activeImage()) {
+  const store = pagePersistence();
+  if (!store || !record) return;
+  if (record === activeImage()) syncActiveRecord(record);
+  const existing = pageSaveTimers.get(record.id);
+  if (existing) clearTimeout(existing);
+  pageSaveTimers.set(
+    record.id,
+    setTimeout(async () => {
+      pageSaveTimers.delete(record.id);
+      try {
+        await store.savePage(serializePageRecord(record));
+        await store.setActiveId(state.activeId);
+      } catch (error) {
+        console.error('[iPad 页面保存]', error);
+        if (!pageSaveErrorShown) {
+          pageSaveErrorShown = true;
+          toast('当前页面的单词保存失败，请定期把生词导出备份', 'error');
+        }
+      }
+    }, 220),
+  );
+}
+
+/** 从 iPad IndexedDB 恢复每个截图页的图片、OCR、选词和独立生词状态。 */
+async function restoreSavedPages() {
+  const store = pagePersistence();
+  if (!store) return;
+  try {
+    const savedPages = (await store.listPages())
+      .filter((page) => page?.id && page?.dataUrl)
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    if (!savedPages.length) return;
+    state.images = savedPages.map(hydratePageRecord);
+    const savedActiveId = await store.getActiveId();
+    const active = state.images.find((record) => record.id === savedActiveId) ?? state.images.at(-1);
+    loadActive(active);
+  } catch (error) {
+    console.error('[iPad 页面恢复]', error);
+    toast('历史截图页面恢复失败，但仍可继续使用', 'error');
+  }
 }
 
 /** 切换图片前，把当前「活」的状态写回这张图的记录里。 */
 function saveActive() {
   const record = activeImage();
   if (!record) return;
-  record.ocr = state.ocr;
-  record.inverted = state.image.inverted;
-  record.selected = state.selected;
-  record.results = state.results;
-  record.addedKeys = state.addedKeys;
-  record.pendingKeys = state.pendingKeys;
-  record.info = $('#ocrInfo').textContent;
+  syncActiveRecord(record);
+  schedulePageSave(record);
 }
 
 /** 把某张图的状态装回全局别名，并重绘所有面板。 */
@@ -436,6 +570,7 @@ function loadActive(record) {
   renderCards();
   switchView(state.view);
   applyZoom();
+  void pagePersistence()?.setActiveId(record.id);
 }
 
 function activateImage(id) {
@@ -451,6 +586,12 @@ function removeImage(id) {
   if (index < 0) return;
   const wasActive = state.activeId === id;
   state.images.splice(index, 1);
+  const pendingSave = pageSaveTimers.get(id);
+  if (pendingSave) {
+    clearTimeout(pendingSave);
+    pageSaveTimers.delete(id);
+  }
+  void pagePersistence()?.deletePage(id);
 
   if (!state.images.length) {
     state.activeId = null;
@@ -470,6 +611,7 @@ function removeImage(id) {
     renderOverlay();
     renderTextLayer();
     renderCards();
+    void pagePersistence()?.setActiveId(null);
     return;
   }
 
@@ -1093,7 +1235,15 @@ function buildCard(key) {
     guess.addEventListener('click', () => void renamePick(key, result.suggestion.word, { autoCorrect: false }));
     meta.append(guess);
   }
-  if (result?.lemma && result.lemma.toLowerCase() !== key) meta.append(createChip(`原型 ${result.lemma}`, 'lemma'));
+  if (result?.lemma && wkey(result.lemma) !== key) {
+    const lemma = document.createElement('button');
+    lemma.type = 'button';
+    lemma.className = 'chip lemma lemma-action';
+    lemma.title = `点击把当前词改为原型 ${result.lemma}`;
+    lemma.textContent = `改为原型 ${result.lemma}`;
+    lemma.addEventListener('click', () => void renamePick(key, result.lemma, { autoCorrect: false }));
+    meta.append(lemma);
+  }
   for (const tag of result?.tags ?? []) meta.append(createChip(tag, 'tag'));
   if (result?.frq) meta.append(createChip(`COCA 词频 ${result.frq}`));
   if (result?.bnc) meta.append(createChip(`BNC 词频 ${result.bnc}`));
@@ -1189,6 +1339,7 @@ function renderCards() {
   container.append(fragment);
   $('#pickedCount').textContent = String(state.selected.size);
   updateTabCounts();
+  schedulePageSave();
 }
 
 /** 挑一个英语音色（Chrome/Edge 上常见的是 Google US English / Microsoft 英文音色，iPad 是 Samantha）。 */
@@ -1639,6 +1790,7 @@ async function init() {
     /* 配置拿不到不影响主流程 */
   }
   await loadBook();
+  await restoreSavedPages();
   renderCards();
 }
 

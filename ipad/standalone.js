@@ -714,6 +714,74 @@
     }
   }
 
+  const PAGE_DB_NAME = 'snap-vocab-ipad-pages';
+  const PAGE_STORE = 'pages';
+  const ACTIVE_PAGE_KEY = 'snap-vocab:ipad:active-page:v1';
+  let pageDbPromise = null;
+
+  function openPageDb() {
+    if (!('indexedDB' in window)) return Promise.reject(new Error('当前浏览器不支持 IndexedDB'));
+    if (!pageDbPromise) {
+      pageDbPromise = new Promise((resolve, reject) => {
+        const request = indexedDB.open(PAGE_DB_NAME, 1);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains(PAGE_STORE)) {
+            const store = db.createObjectStore(PAGE_STORE, { keyPath: 'id' });
+            store.createIndex('order', 'order', { unique: false });
+          }
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error ?? new Error('页面数据库打开失败'));
+      });
+    }
+    return pageDbPromise;
+  }
+
+  async function withPageStore(mode, task) {
+    const db = await openPageDb();
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction(PAGE_STORE, mode);
+      const store = transaction.objectStore(PAGE_STORE);
+      let result;
+      try {
+        result = task(store);
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      transaction.oncomplete = () => resolve(result);
+      transaction.onerror = () => reject(transaction.error ?? new Error('页面保存失败'));
+      transaction.onabort = () => reject(transaction.error ?? new Error('页面保存被中止'));
+    });
+  }
+
+  window.__snapPagePersistence = {
+    async listPages() {
+      const db = await openPageDb();
+      return new Promise((resolve, reject) => {
+        const transaction = db.transaction(PAGE_STORE, 'readonly');
+        const request = transaction.objectStore(PAGE_STORE).getAll();
+        request.onsuccess = () => resolve(request.result ?? []);
+        request.onerror = () => reject(request.error ?? new Error('页面读取失败'));
+      });
+    },
+    async savePage(page) {
+      await withPageStore('readwrite', (store) => store.put(page));
+    },
+    async deletePage(id) {
+      if (!id) return;
+      await withPageStore('readwrite', (store) => store.delete(id));
+    },
+    async setActiveId(id) {
+      if (id) localStorage.setItem(ACTIVE_PAGE_KEY, id);
+      else localStorage.removeItem(ACTIVE_PAGE_KEY);
+    },
+    async getActiveId() {
+      return localStorage.getItem(ACTIVE_PAGE_KEY);
+    },
+  };
+
   function stamp(date = new Date()) {
     const pad = (value) => String(value).padStart(2, '0');
     return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
@@ -1488,10 +1556,21 @@
 
   function rewriteIpadHelp() {
     for (const item of document.querySelectorAll('#helpDialog .steps li')) {
+      if (item.dataset.ipadHelpReady === '1') continue;
+      let replacement = null;
       if (item.textContent?.startsWith('iPad 上：')) {
-        item.textContent =
+        replacement =
           'iPad 独立版：直接从相册选择截图即可；OCR、查词和生词本都在 iPad 本机完成，不依赖电脑。';
+      } else if (item.textContent?.startsWith('可以连续贴多张')) {
+        replacement =
+          '可以连续加入多张截图。每一页的图片、识别结果和选词都会独立保存在当前 iPad，刷新或重新打开后仍可切回。';
+      } else if (item.textContent?.startsWith('卡片会给出')) {
+        replacement =
+          '卡片会给出音标、按词性分组的中文释义、考试标签和原形。若遇到 runs 这类三单词，点“改为原型 run”会自动替换并重新查词；识别词首尾残留的标点也会自动去掉。';
       }
+      if (!replacement) continue;
+      item.dataset.ipadHelpReady = '1';
+      item.textContent = replacement;
     }
     const box = document.querySelector('#lanBox');
     if (box && !box.dataset.ipadReady) {
