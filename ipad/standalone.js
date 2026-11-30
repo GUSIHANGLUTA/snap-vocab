@@ -8,7 +8,12 @@
   'use strict';
 
   const BASE = new URL('./', document.currentScript.src);
-  const DATA_BASE = new URL('data/', BASE);
+  const PUBLIC_DATA_BASE =
+    'https://fastly.jsdelivr.net/gh/GUSIHANGLUTA/snap-vocab@c19e1a6/ipad/data/';
+  const DATA_BASE =
+    location.hostname === 'gusihangluta.github.io'
+      ? new URL(PUBLIC_DATA_BASE)
+      : new URL('data/', BASE);
   const nativeFetch = window.fetch.bind(window);
   const jsonCache = new Map();
   const dataUrlSizeCache = new Map();
@@ -19,11 +24,11 @@
     langPath: 'https://unpkg.com/@tesseract.js-data/eng@1.0.0/4.0.0_best_int',
   };
   const DICT_CORE_ASSETS = [
-    'data/catalog.json',
-    'data/forms.json.gz',
-    'data/lemmas.json.gz',
-    'data/words.json.gz',
-    'data/common.json.gz',
+    'catalog.json',
+    'forms.json.gz',
+    'lemmas.json.gz',
+    'words.json.gz',
+    'common.json.gz',
   ];
   const WORD_KEY = 'snap-vocab:ipad:wordbook:v1';
   const INSTALL_TIP_KEY = 'snap-vocab:ipad:install-tip-dismissed:v1';
@@ -363,7 +368,7 @@
 
     async ensure() {
       if (!this.catalogPromise) {
-        this.catalogPromise = nativeFetch(new URL('data/catalog.json', BASE))
+        this.catalogPromise = nativeFetch(new URL('catalog.json', DATA_BASE))
           .then((response) => {
             if (!response.ok) throw new Error(`词库目录加载失败（HTTP ${response.status}）`);
             return response.json();
@@ -846,9 +851,9 @@
         : [...'abcdefghijklmnopqrstuvwxyz_'];
     const files = [
       ...DICT_CORE_ASSETS,
-      ...buckets.map((bucket) => `data/dict-${bucket}.json.gz`),
+      ...buckets.map((bucket) => `dict-${bucket}.json.gz`),
     ];
-    return [...new Set(files)].map((file) => new URL(file, BASE).href);
+    return [...new Set(files)].map((file) => new URL(file, DATA_BASE).href);
   }
 
   async function inspectDictionaryCache() {

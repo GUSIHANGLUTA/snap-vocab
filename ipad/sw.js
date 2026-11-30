@@ -4,7 +4,7 @@
  * 首次打开先联网加载应用和 OCR；已经看过的词库分片、OCR 模型和其页面资源
  * 会被缓存。之后再次打开，即使暂时没网也能继续使用已缓存内容。
  */
-const CACHE = 'snap-vocab-ipad-v9';
+const CACHE = 'snap-vocab-ipad-v10';
 const REMOTE_CACHE_ORIGINS = new Set(['https://fastly.jsdelivr.net', 'https://unpkg.com']);
 const REMOTE_OCR_ASSETS = [
   'https://fastly.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js',
