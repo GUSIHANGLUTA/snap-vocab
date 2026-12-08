@@ -62,6 +62,9 @@ const state = {
   bookActiveEntryId: null,
   bookActiveSource: null,
   bookSetLoading: false,
+  /** 编辑模式与可回退操作栈（默认只读，避免误触） */
+  bookEditMode: false,
+  bookUndoStack: [],
   view: 'image',
   busy: false,
   deepScan: true,
@@ -77,6 +80,7 @@ const state = {
 
 const AUTO_SPEAK_KEY = 'snap-vocab:auto-speak';
 const BOOK_VIEW_KEY = 'snap-vocab:book-view';
+const WORD_STORAGE_KEY = 'snap-vocab:ipad:wordbook:v1';
 const IMAGE_DB_NAME = 'snap-vocab:imagebook:v1';
 const IMAGE_DB_VERSION = 1;
 let imageDbPromise = null;
@@ -281,6 +285,93 @@ async function refreshCurrentSetWordCount() {
   };
   await putImageSetMetaInDb(meta);
   state.imageSets = state.imageSets.map((item) => (item.id === meta.id ? meta : item));
+}
+
+function captureWordbookStorage() {
+  try { return localStorage.getItem(WORD_STORAGE_KEY); } catch { return null; }
+}
+
+function restoreWordbookStorage(value) {
+  try {
+    if (value === null) localStorage.removeItem(WORD_STORAGE_KEY);
+    else localStorage.setItem(WORD_STORAGE_KEY, value);
+  } catch { /* 忽略存储失败 */ }
+}
+
+function cloneForUndo(value) {
+  return value == null ? null : JSON.parse(JSON.stringify(value));
+}
+
+function updateUndoButton() {
+  const button = $('#btnUndoBook');
+  if (!button) return;
+  const count = state.bookUndoStack.length;
+  button.disabled = count === 0;
+  button.textContent = count ? `回退 ${count}` : '回退';
+  button.title = count ? '恢复上一步词本操作' : '暂无可回退操作';
+}
+
+function pushBookUndo(action) {
+  state.bookUndoStack.push(action);
+  if (state.bookUndoStack.length > 10) state.bookUndoStack.shift();
+  updateUndoButton();
+}
+
+function createBookUndo(action = {}) {
+  return {
+    wordbook: captureWordbookStorage(),
+    setSnapshot: state.bookImageSet ? cloneForUndo(state.bookImageSet) : null,
+    view: state.bookView,
+    imageIndex: state.bookImageIndex,
+    imageFilterId: state.bookImageFilterId,
+    activeEntryId: state.bookActiveEntryId,
+    activeSource: cloneForUndo(state.bookActiveSource),
+    ...action,
+  };
+}
+
+function setBookEditMode(enabled) {
+  state.bookEditMode = Boolean(enabled);
+  const button = $('#btnBookEditMode');
+  if (button) {
+    button.classList.toggle('on', state.bookEditMode);
+    button.setAttribute('aria-pressed', String(state.bookEditMode));
+    button.textContent = state.bookEditMode ? '完成编辑' : '编辑';
+  }
+  renderBook();
+}
+
+async function undoLastBookAction() {
+  const action = state.bookUndoStack.pop();
+  if (!action) return;
+  try {
+    restoreWordbookStorage(action.wordbook);
+    if (action.setSnapshot) await saveImageSetToDb(action.setSnapshot);
+    await loadBook();
+    if (action.setSnapshot) {
+      await loadImageSets();
+      state.bookImageSetId = action.setSnapshot.id;
+      state.bookImageSet = cloneForUndo(action.setSnapshot);
+      state.bookImageIndex = action.imageIndex ?? 0;
+      state.bookImageFilterId = action.imageFilterId ?? null;
+      state.bookActiveEntryId = action.activeEntryId ?? null;
+      state.bookActiveSource = action.activeSource ?? null;
+      await loadBookImageSet(action.setSnapshot.id);
+      state.bookImageSet = cloneForUndo(action.setSnapshot);
+      state.bookImageIndex = action.imageIndex ?? 0;
+      state.bookImageFilterId = action.imageFilterId ?? null;
+      state.bookActiveEntryId = action.activeEntryId ?? null;
+      state.bookActiveSource = action.activeSource ?? null;
+      setBookView(action.view ?? 'visual', { load: false });
+    } else {
+      renderBook();
+    }
+    updateUndoButton();
+    toast('已回退上一步操作', 'ok');
+  } catch (error) {
+    updateUndoButton();
+    toast(`回退失败：${error.message}`, 'error');
+  }
 }
 
 /** 把当前图片补进已打开的图片词本；新图会立即落盘。 */
@@ -1777,7 +1868,14 @@ function renderBook() {
   const folderSelect = $('#bookFolderSelect');
   if (folderSelect) folderSelect.disabled = state.imageSets.length === 0;
   const deleteFolder = $('#btnDeleteBookFolder');
-  if (deleteFolder) deleteFolder.disabled = !state.bookImageSetId;
+  if (deleteFolder) deleteFolder.disabled = !state.bookImageSetId || !state.bookEditMode;
+  const editMode = $('#btnBookEditMode');
+  if (editMode) {
+    editMode.classList.toggle('on', state.bookEditMode);
+    editMode.setAttribute('aria-pressed', String(state.bookEditMode));
+    editMode.textContent = state.bookEditMode ? '完成编辑' : '编辑';
+  }
+  updateUndoButton();
   updateTabCounts();
 
   if (isVisual) {
@@ -1821,21 +1919,24 @@ function renderBook() {
     meaning.title = meaning.textContent;
     main.append(word, meaning);
 
-    const edit = document.createElement('button');
-    edit.type = 'button';
-    edit.className = 'book-del';
-    edit.textContent = '✎';
-    edit.title = '修改单词';
-    edit.addEventListener('click', () => void editBookEntry(entry));
+    if (state.bookEditMode) {
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'book-del';
+      edit.textContent = '✎';
+      edit.title = '修改单词';
+      edit.addEventListener('click', () => void editBookEntry(entry));
 
-    const del = document.createElement('button');
-    del.type = 'button';
-    del.className = 'book-del';
-    del.textContent = '✕';
-    del.title = '删除';
-    del.addEventListener('click', () => removeFromBook(entry));
-
-    row.append(checkbox, main, edit, del);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'book-del';
+      del.textContent = '✕';
+      del.title = '删除';
+      del.addEventListener('click', () => void removeFromBook(entry));
+      row.append(checkbox, main, edit, del);
+    } else {
+      row.append(checkbox, main);
+    }
     fragment.append(row);
   }
   container.append(fragment);
@@ -1902,28 +2003,31 @@ function renderBookVisualList(entries, set) {
     const meaning = document.createElement('span');
     meaning.className = 'book-visual-meaning';
     meaning.textContent = entry.meanings?.length ? entry.meanings.join('；') : entry.posSummary || '（无释义）';
-    const actions = document.createElement('span');
-    actions.className = 'book-visual-actions';
-    const edit = document.createElement('button');
-    edit.type = 'button';
-    edit.className = 'book-visual-action';
-    edit.textContent = '改';
-    edit.title = '修改单词';
-    edit.addEventListener('click', (event) => {
-      event.stopPropagation();
-      void editBookEntry(entry);
-    });
-    const del = document.createElement('button');
-    del.type = 'button';
-    del.className = 'book-visual-action danger';
-    del.textContent = '删';
-    del.title = '删除单词';
-    del.addEventListener('click', (event) => {
-      event.stopPropagation();
-      void deleteVisualWord(entry);
-    });
-    actions.append(edit, del);
-    item.append(word, count, meaning, actions);
+    item.append(word, count, meaning);
+    if (state.bookEditMode) {
+      const actions = document.createElement('span');
+      actions.className = 'book-visual-actions';
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'book-visual-action';
+      edit.textContent = '改';
+      edit.title = '修改单词';
+      edit.addEventListener('click', (event) => {
+        event.stopPropagation();
+        void editBookEntry(entry);
+      });
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'book-visual-action danger';
+      del.textContent = '删';
+      del.title = '删除单词';
+      del.addEventListener('click', (event) => {
+        event.stopPropagation();
+        void deleteVisualWord(entry);
+      });
+      actions.append(edit, del);
+      item.append(actions);
+    }
     item.addEventListener('click', (event) => {
       if (event.target.closest('button, input, textarea, a')) return;
       void focusBookEntry(entry);
@@ -1972,16 +2076,19 @@ function renderBookVisualThumbs(set) {
       state.bookActiveSource = null;
       renderBook();
     });
-    const del = document.createElement('button');
-    del.type = 'button';
-    del.className = 'book-thumb-del';
-    del.textContent = '×';
-    del.title = '删除这张图片及其来源单词';
-    del.addEventListener('click', (event) => {
-      event.stopPropagation();
-      void deleteBookImage(image.id);
-    });
-    wrap.append(button, del);
+    wrap.append(button);
+    if (state.bookEditMode) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'book-thumb-del';
+      del.textContent = '×';
+      del.title = '删除这张图片及其来源单词';
+      del.addEventListener('click', (event) => {
+        event.stopPropagation();
+        void deleteBookImage(image.id);
+      });
+      wrap.append(del);
+    }
     strip.append(wrap);
   });
 }
@@ -2002,12 +2109,15 @@ async function editBookEntry(entry) {
     return;
   }
   if (wkey(word) === wkey(entry.word)) return;
+  const previous = entry.word;
+  const undo = createBookUndo({ setSnapshot: null });
   try {
     await api('/api/wordbook', { method: 'PATCH', body: { ids: [entry.id], word } });
     await loadBook();
     await refreshCurrentSetWordCount();
+    pushBookUndo(undo);
     renderBook();
-    toast(`已把「${entry.word}」改为「${word}」`, 'ok');
+    toast(`已把「${previous}」改为「${word}」`, 'ok');
   } catch (error) {
     toast(`修改单词失败：${error.message}`, 'error');
   }
@@ -2018,6 +2128,7 @@ async function deleteBookImage(imageId) {
   if (!set || set.id !== state.bookImageSetId) return;
   if (!window.confirm('确定删除这张原图？该图片对应的单词来源也会被移除。')) return;
   const setId = set.id;
+  const undo = createBookUndo();
   try {
     await deleteImageFromSetDb(setId, imageId);
     await api('/api/wordbook', { method: 'DELETE', body: { setId, imageId } });
@@ -2030,8 +2141,9 @@ async function deleteBookImage(imageId) {
     state.bookActiveSource = null;
     await loadBook();
     await refreshCurrentSetWordCount();
+    pushBookUndo(undo);
     renderBook();
-    toast('图片及其来源单词已删除', 'ok');
+    toast('图片及其来源单词已删除，可点击回退恢复', 'ok');
   } catch (error) {
     toast(`删除图片失败：${error.message}`, 'error');
   }
@@ -2043,7 +2155,8 @@ async function deleteCurrentBookFolder() {
     toast('当前没有选中的词本');
     return;
   }
-  if (!window.confirm('确定删除当前词本文件夹？原图、图片来源和该词本下的单词都会删除，此操作不可撤销。')) return;
+  if (!window.confirm('确定删除当前词本文件夹？原图、图片来源和该词本下的单词都会删除。')) return;
+  const undo = createBookUndo();
   try {
     await deleteImageSetFromDb(setId);
     await api('/api/wordbook', { method: 'DELETE', body: { setId } });
@@ -2066,7 +2179,8 @@ async function deleteCurrentBookFolder() {
       state.bookView = 'words';
       renderBook();
     }
-    toast('词本文件夹已删除', 'ok');
+    pushBookUndo(undo);
+    toast('词本文件夹已删除，可点击回退恢复', 'ok');
   } catch (error) {
     toast(`删除词本失败：${error.message}`, 'error');
   }
@@ -2319,10 +2433,12 @@ async function toggleLearned(entry, learned) {
 }
 
 async function removeFromBook(entry) {
+  const undo = createBookUndo({ setSnapshot: null });
   try {
     await api('/api/wordbook', { method: 'DELETE', body: { ids: [entry.id] } });
     state.book = state.book.filter((item) => item.id !== entry.id);
     state.addedKeys.delete(wkey(entry.word));
+    pushBookUndo(undo);
     renderBook();
     renderCards();
   } catch (error) {
@@ -2332,14 +2448,16 @@ async function removeFromBook(entry) {
 
 async function clearBook() {
   if (!state.book.length) return;
-  if (!window.confirm(`确定清空 ${state.book.length} 个生词？此操作不可撤销。`)) return;
+  if (!window.confirm(`确定清空当前词本的 ${state.book.length} 个生词？`)) return;
+  const undo = createBookUndo({ setSnapshot: null });
   try {
     await api('/api/wordbook', { method: 'DELETE', body: { all: true } });
     state.book = [];
     state.addedKeys.clear();
+    pushBookUndo(undo);
     renderBook();
     renderCards();
-    toast('生词本已清空');
+    toast('生词本已清空，可点击回退恢复');
   } catch (error) {
     toast(error.message, 'error');
   }
@@ -2555,6 +2673,10 @@ function bindEvents() {
   }
   const deleteFolder = $('#btnDeleteBookFolder');
   if (deleteFolder) deleteFolder.addEventListener('click', () => void deleteCurrentBookFolder());
+  const editMode = $('#btnBookEditMode');
+  if (editMode) editMode.addEventListener('click', () => setBookEditMode(!state.bookEditMode));
+  const undoBook = $('#btnUndoBook');
+  if (undoBook) undoBook.addEventListener('click', () => void undoLastBookAction());
   $('#btnClearBook').addEventListener('click', () => void clearBook());
   $('#btnExport').addEventListener('click', () => void openExportDialog());
   for (const radio of document.querySelectorAll('input[name="exportMode"]')) {
@@ -2656,4 +2778,6 @@ window.__snap = {
   deleteCurrentBookFolder,
   deleteBookImage,
   editBookEntry,
+  setBookEditMode,
+  undoLastBookAction,
 };

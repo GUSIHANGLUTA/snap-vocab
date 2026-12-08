@@ -12,7 +12,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="截图背单词" />
     <meta name="format-detection" content="telephone=no" />
-    <link rel="stylesheet" href="./styles.css?v=20261208d" />
+    <link rel="stylesheet" href="./styles.css?v=20261208e" />
   </head>
   <body>
     <header class="topbar">
@@ -111,7 +111,9 @@
             <button class="seg-btn" data-book-view="visual" type="button">图文点词</button>
           </div>
           <select id="bookFolderSelect" class="btn tiny"></select>
-          <button id="btnDeleteBookFolder" class="btn tiny danger" type="button">删除词本</button>
+          <button id="btnBookEditMode" class="btn tiny" type="button" aria-pressed="false">编辑</button>
+          <button id="btnUndoBook" class="btn tiny ghost" type="button" disabled>回退</button>
+          <button id="btnDeleteBookFolder" class="btn tiny danger" type="button" disabled>删除词本</button>
           <button id="btnMakeImageBook" class="btn tiny primary" type="button">保存图片集并建词本</button>
         </div>
         <div class="book-list" id="bookList">
@@ -211,7 +213,7 @@
 
     <div id="toast"></div>
     <script src="./vendor/tesseract/tesseract.min.js"></script>
-    <script src="./standalone.js?v=20261208d"></script>
-    <script type="module" src="./app.js?v=20261208d"></script>
+    <script src="./standalone.js?v=20261208e"></script>
+    <script type="module" src="./app.js?v=20261208e"></script>
   </body>
 </html>
