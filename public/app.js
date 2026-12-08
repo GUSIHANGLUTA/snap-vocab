@@ -113,14 +113,7 @@ function blobToDataUrl(blob) {
 }
 
 function clampWord(word) {
-  return String(word)
-    .normalize('NFKC')
-    .replace(/[\u2018\u2019\u02bc`]/g, "'")
-    .trim()
-    .replace(/^[^A-Za-z]+/, '')
-    .replace(/[^A-Za-z]+$/, '')
-    .replace(/^[-]+|[-]+$/g, '')
-    .replace(/\s+/g, ' ');
+  return String(word).trim().replace(/\s+/g, ' ');
 }
 
 /* ------------------------------ 平板 / 手机布局 ------------------------------ */
@@ -387,26 +380,8 @@ async function buildOcrPayload(img, { invert }) {
 
 /* ------------------------------ 多张截图的临时记忆 ------------------------------ */
 
-const pageSaveTimers = new Map();
-let pageSaveErrorShown = false;
-
-function pagePersistence() {
-  return window.__snapPagePersistence ?? null;
-}
-
 function activeImage() {
   return state.images.find((record) => record.id === state.activeId) ?? null;
-}
-
-function syncActiveRecord(record) {
-  if (!record) return;
-  record.ocr = state.ocr;
-  record.inverted = state.image.inverted;
-  record.selected = state.selected;
-  record.results = state.results;
-  record.addedKeys = state.addedKeys;
-  record.pendingKeys = state.pendingKeys;
-  record.info = $('#ocrInfo').textContent;
 }
 
 function createImageRecord(dataUrl, width, height) {
@@ -422,129 +397,20 @@ function createImageRecord(dataUrl, width, height) {
     results: new Map(),
     addedKeys: new Set(),
     pendingKeys: new Set(),
-    createdAt: new Date().toISOString(),
-    order: state.images.length,
   };
-}
-
-/** 把页面状态转成可写入 IndexedDB 的普通对象，避免不同 Safari 版本对 Map/Set 的支持差异。 */
-function serializePageRecord(record) {
-  return {
-    id: record.id,
-    dataUrl: record.dataUrl,
-    width: record.width,
-    height: record.height,
-    ocr: record.ocr,
-    info: record.info,
-    inverted: record.inverted,
-    selected: [...record.selected.entries()],
-    results: [...record.results.entries()],
-    addedKeys: [...record.addedKeys],
-    createdAt: record.createdAt,
-    order: record.order,
-    savedAt: new Date().toISOString(),
-  };
-}
-
-/** 恢复历史页面时清理旧数据里的首尾标点，并重建内存里的 Map/Set。 */
-function hydratePageRecord(raw) {
-  const selected = new Map();
-  const rawSelected = raw.selected instanceof Map ? [...raw.selected] : raw.selected ?? [];
-  for (const item of rawSelected) {
-    if (!Array.isArray(item) || !item[1]) continue;
-    const pick = item[1];
-    const word = clampWord(pick.word ?? item[0]);
-    const key = wkey(word);
-    if (!key) continue;
-    selected.set(key, {
-      ...pick,
-      word,
-      original: clampWord(pick.original ?? word),
-      result: null,
-    });
-  }
-
-  const results = new Map();
-  const rawResults = raw.results instanceof Map ? [...raw.results] : raw.results ?? [];
-  for (const item of rawResults) {
-    if (!Array.isArray(item) || !item[1]) continue;
-    const result = item[1];
-    const key = wkey(result.word ?? item[0]);
-    if (key) results.set(key, result);
-  }
-
-  const addedKeys = new Set(
-    (raw.addedKeys instanceof Set ? [...raw.addedKeys] : raw.addedKeys ?? [])
-      .map((key) => wkey(key))
-      .filter(Boolean),
-  );
-
-  return {
-    id: raw.id,
-    dataUrl: raw.dataUrl,
-    width: Number(raw.width) || 0,
-    height: Number(raw.height) || 0,
-    ocr: raw.ocr ?? null,
-    info: raw.info ?? '等待识别…',
-    inverted: Boolean(raw.inverted),
-    selected,
-    results,
-    addedKeys,
-    pendingKeys: new Set(),
-    createdAt: raw.createdAt ?? new Date().toISOString(),
-    order: Number.isFinite(raw.order) ? raw.order : 0,
-  };
-}
-
-function schedulePageSave(record = activeImage()) {
-  const store = pagePersistence();
-  if (!store || !record) return;
-  if (record === activeImage()) syncActiveRecord(record);
-  const existing = pageSaveTimers.get(record.id);
-  if (existing) clearTimeout(existing);
-  pageSaveTimers.set(
-    record.id,
-    setTimeout(async () => {
-      pageSaveTimers.delete(record.id);
-      try {
-        await store.savePage(serializePageRecord(record));
-        await store.setActiveId(state.activeId);
-      } catch (error) {
-        console.error('[iPad 页面保存]', error);
-        if (!pageSaveErrorShown) {
-          pageSaveErrorShown = true;
-          toast('当前页面的单词保存失败，请定期把生词导出备份', 'error');
-        }
-      }
-    }, 220),
-  );
-}
-
-/** 从 iPad IndexedDB 恢复每个截图页的图片、OCR、选词和独立生词状态。 */
-async function restoreSavedPages() {
-  const store = pagePersistence();
-  if (!store) return;
-  try {
-    const savedPages = (await store.listPages())
-      .filter((page) => page?.id && page?.dataUrl)
-      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-    if (!savedPages.length) return;
-    state.images = savedPages.map(hydratePageRecord);
-    const savedActiveId = await store.getActiveId();
-    const active = state.images.find((record) => record.id === savedActiveId) ?? state.images.at(-1);
-    loadActive(active);
-  } catch (error) {
-    console.error('[iPad 页面恢复]', error);
-    toast('历史截图页面恢复失败，但仍可继续使用', 'error');
-  }
 }
 
 /** 切换图片前，把当前「活」的状态写回这张图的记录里。 */
 function saveActive() {
   const record = activeImage();
   if (!record) return;
-  syncActiveRecord(record);
-  schedulePageSave(record);
+  record.ocr = state.ocr;
+  record.inverted = state.image.inverted;
+  record.selected = state.selected;
+  record.results = state.results;
+  record.addedKeys = state.addedKeys;
+  record.pendingKeys = state.pendingKeys;
+  record.info = $('#ocrInfo').textContent;
 }
 
 /** 把某张图的状态装回全局别名，并重绘所有面板。 */
@@ -570,7 +436,6 @@ function loadActive(record) {
   renderCards();
   switchView(state.view);
   applyZoom();
-  void pagePersistence()?.setActiveId(record.id);
 }
 
 function activateImage(id) {
@@ -586,12 +451,6 @@ function removeImage(id) {
   if (index < 0) return;
   const wasActive = state.activeId === id;
   state.images.splice(index, 1);
-  const pendingSave = pageSaveTimers.get(id);
-  if (pendingSave) {
-    clearTimeout(pendingSave);
-    pageSaveTimers.delete(id);
-  }
-  void pagePersistence()?.deletePage(id);
 
   if (!state.images.length) {
     state.activeId = null;
@@ -611,7 +470,6 @@ function removeImage(id) {
     renderOverlay();
     renderTextLayer();
     renderCards();
-    void pagePersistence()?.setActiveId(null);
     return;
   }
 
@@ -754,7 +612,7 @@ function renderOverlay() {
       if (!key) continue;
       const el = document.createElement('button');
       el.type = 'button';
-      el.className = `hit${state.selected.has(key) ? ' sel' : ''}`;
+      el.className = `hit${isSourceMarked(key) ? ' sel' : ''}`;
       el.dataset.key = key;
       el.title = word.text;
       el.style.left = `${(word.box.x / width) * 100}%`;
@@ -782,7 +640,7 @@ function renderTextLayer() {
         if (index > 0) p.append(' ');
         const span = document.createElement('span');
         const key = wkey(word.text);
-        span.className = `w${state.selected.has(key) ? ' sel' : ''}`;
+        span.className = `w${isSourceMarked(key) ? ' sel' : ''}`;
         span.dataset.key = key;
         span.textContent = word.text;
         p.append(span);
@@ -812,13 +670,34 @@ function switchView(view) {
 
 /* ------------------------------ 选词 / 查词 ------------------------------ */
 
+/** 读取一条选词对应的原始 OCR key；兼容旧记录里的 original 字段。 */
+function pickSourceKeys(pick, fallbackKey) {
+  const explicit = Array.isArray(pick?.sourceKeys) ? pick.sourceKeys : [];
+  const legacy = pick?.sourceKey ?? (pick?.original ? wkey(pick.original) : fallbackKey);
+  return [...new Set([...explicit, legacy].filter(Boolean))];
+}
+
+/** 通过原始 OCR key 反查当前卡片 key；改词后仍能命中原文。 */
+function pickKeyForSource(sourceKey) {
+  if (!sourceKey) return null;
+  if (state.selected.has(sourceKey)) return sourceKey;
+  for (const [key, pick] of state.selected) {
+    if (pickSourceKeys(pick, key).includes(sourceKey)) return key;
+  }
+  return null;
+}
+
+function isSourceMarked(sourceKey) {
+  return Boolean(pickKeyForSource(sourceKey));
+}
+
 function addWords(words, { silent = false } = {}) {
   const fresh = [];
   const seen = new Set();
   for (const raw of words) {
     const word = clampWord(raw);
     const key = wkey(word);
-    if (!key || seen.has(key) || state.selected.has(key)) continue;
+    if (!key || seen.has(key) || pickKeyForSource(key)) continue;
     seen.add(key);
     fresh.push({ key, word });
   }
@@ -829,7 +708,9 @@ function addWords(words, { silent = false } = {}) {
   // 新选中的词排到最前面（同一批里保持输入顺序），已有的词整体往后挪。
   // Map 的插入顺序就是卡片的显示顺序，所以重建一次 Map 即可。
   const next = new Map();
-  for (const item of fresh) next.set(item.key, { word: item.word, original: item.word, result: null });
+  for (const item of fresh) {
+    next.set(item.key, { word: item.word, original: item.word, sourceKeys: [item.key], result: null });
+  }
   for (const [key, value] of state.selected) next.set(key, value);
   state.selected = next;
 
@@ -906,6 +787,7 @@ async function renamePick(oldKey, rawWord, options = {}) {
   const { autoCorrect = true } = options;
   const pick = state.selected.get(oldKey);
   if (!pick) return;
+  const sourceKeys = pickSourceKeys(pick, oldKey);
 
   let word = clampWord(rawWord);
   let newKey = wkey(word);
@@ -938,6 +820,7 @@ async function renamePick(oldKey, rawWord, options = {}) {
     // 只是大小写/标点变了（Sleep -> sleep），key 不变，重查一遍刷新释义
     if (word !== pick.word || correction) {
       pick.word = word;
+      pick.sourceKeys = sourceKeys;
       if (correction) pick.correction = correction;
       else delete pick.correction; // 不再是「纠正过的词」了，别留旧提示
       state.results.delete(oldKey);
@@ -951,7 +834,11 @@ async function renamePick(oldKey, rawWord, options = {}) {
   }
 
   if (state.selected.has(newKey)) {
-    // 目标词已经在列表里：把旧卡去掉，避免两张同词卡
+    // 目标词已经在列表里：合并原始标记后去掉旧卡，避免两张同词卡
+    const target = state.selected.get(newKey);
+    if (target) {
+      target.sourceKeys = [...new Set([...pickSourceKeys(target, newKey), ...sourceKeys])];
+    }
     state.selected.delete(oldKey);
     state.results.delete(oldKey);
     state.addedKeys.delete(oldKey);
@@ -973,7 +860,7 @@ async function renamePick(oldKey, rawWord, options = {}) {
       next.set(key, value);
       continue;
     }
-    const patched = { ...value, word, original, result: null };
+    const patched = { ...value, word, original, sourceKeys, result: null };
     if (correction) patched.correction = correction;
     else delete patched.correction;
     delete patched.pending;
@@ -986,7 +873,7 @@ async function renamePick(oldKey, rawWord, options = {}) {
   if (probed && wkey(probed.word) === newKey) state.results.set(newKey, probed);
 
   renderCards();
-  renderOverlay(); // 截图上的高亮随 key 变化自然消失
+  renderOverlay(); // 保留原始 OCR key，所以截图上的原词仍然高亮
   syncHighlights();
   await ensureLookup([word]);
   // 改完词也读一遍，确认改对了（自动纠错后的正确读音尤其有用）
@@ -1123,10 +1010,10 @@ function startEditWord(key, el) {
 /** 高亮联动：图上热区 + 文本层 span 一起改 class，不重绘整层。 */
 function syncHighlights() {
   for (const el of document.querySelectorAll('#overlay .hit')) {
-    el.classList.toggle('sel', state.selected.has(el.dataset.key));
+    el.classList.toggle('sel', isSourceMarked(el.dataset.key));
   }
   for (const el of document.querySelectorAll('#textLayer .w')) {
-    el.classList.toggle('sel', state.selected.has(el.dataset.key));
+    el.classList.toggle('sel', isSourceMarked(el.dataset.key));
   }
   $('#pickedCount').textContent = String(state.selected.size);
   // 缩略图上的计数跟着变（其它图不用重绘）
@@ -1235,15 +1122,7 @@ function buildCard(key) {
     guess.addEventListener('click', () => void renamePick(key, result.suggestion.word, { autoCorrect: false }));
     meta.append(guess);
   }
-  if (result?.lemma && wkey(result.lemma) !== key) {
-    const lemma = document.createElement('button');
-    lemma.type = 'button';
-    lemma.className = 'chip lemma lemma-action';
-    lemma.title = `点击把当前词改为原型 ${result.lemma}`;
-    lemma.textContent = `改为原型 ${result.lemma}`;
-    lemma.addEventListener('click', () => void renamePick(key, result.lemma, { autoCorrect: false }));
-    meta.append(lemma);
-  }
+  if (result?.lemma && result.lemma.toLowerCase() !== key) meta.append(createChip(`原型 ${result.lemma}`, 'lemma'));
   for (const tag of result?.tags ?? []) meta.append(createChip(tag, 'tag'));
   if (result?.frq) meta.append(createChip(`COCA 词频 ${result.frq}`));
   if (result?.bnc) meta.append(createChip(`BNC 词频 ${result.bnc}`));
@@ -1339,7 +1218,6 @@ function renderCards() {
   container.append(fragment);
   $('#pickedCount').textContent = String(state.selected.size);
   updateTabCounts();
-  schedulePageSave();
 }
 
 /** 挑一个英语音色（Chrome/Edge 上常见的是 Google US English / Microsoft 英文音色，iPad 是 Samantha）。 */
@@ -1681,8 +1559,9 @@ function bindEvents() {
     if (!hit) return;
     const key = hit.dataset.key;
     if (!key) return;
-    if (state.selected.has(key)) {
-      removePick(key);
+    const selectedKey = pickKeyForSource(key);
+    if (selectedKey) {
+      removePick(selectedKey);
     } else {
       addWords([hit.title || key]);
     }
@@ -1695,7 +1574,8 @@ function bindEvents() {
     if (!span || (selection && !selection.isCollapsed)) return;
     const key = span.dataset.key;
     if (!key) return;
-    if (state.selected.has(key)) removePick(key);
+    const selectedKey = pickKeyForSource(key);
+    if (selectedKey) removePick(selectedKey);
     else addWords([span.textContent]);
   });
   $('#textLayer').addEventListener('mouseup', () => {
@@ -1790,7 +1670,6 @@ async function init() {
     /* 配置拿不到不影响主流程 */
   }
   await loadBook();
-  await restoreSavedPages();
   renderCards();
 }
 
@@ -1834,4 +1713,6 @@ window.__snap = {
   setAutoSpeak,
   speakWord,
   setupOfflineDictionary,
+  pickKeyForSource,
+  syncHighlights,
 };
