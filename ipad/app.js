@@ -48,6 +48,16 @@ const state = {
   pendingKeys: new Set(),
   book: [],
   bookFilter: 'all',
+  /** 生词本视图：纯单词 / 图文点词 */
+  bookView: 'words',
+  /** 已保存的图片集元数据与当前打开的图片集 */
+  imageSets: [],
+  bookImageSetId: null,
+  bookImageSet: null,
+  bookImageIndex: 0,
+  bookActiveEntryId: null,
+  bookActiveSource: null,
+  bookSetLoading: false,
   view: 'image',
   busy: false,
   deepScan: true,
@@ -62,6 +72,10 @@ const state = {
 };
 
 const AUTO_SPEAK_KEY = 'snap-vocab:auto-speak';
+const BOOK_VIEW_KEY = 'snap-vocab:book-view';
+const IMAGE_DB_NAME = 'snap-vocab:imagebook:v1';
+const IMAGE_DB_VERSION = 1;
+let imageDbPromise = null;
 
 /* ------------------------------ 通用 ------------------------------ */
 
@@ -110,6 +124,89 @@ function blobToDataUrl(blob) {
     reader.onerror = () => reject(new Error('读取图片失败'));
     reader.readAsDataURL(blob);
   });
+}
+
+/** 打开图片词本数据库；原图较大，不能塞进 localStorage。 */
+function openImageDb() {
+  if (!('indexedDB' in window)) {
+    return Promise.reject(new Error('当前浏览器不支持 IndexedDB，无法保存原图'));
+  }
+  if (imageDbPromise) return imageDbPromise;
+  imageDbPromise = new Promise((resolve, reject) => {
+    const request = indexedDB.open(IMAGE_DB_NAME, IMAGE_DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains('sets')) {
+        db.createObjectStore('sets', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('images')) {
+        const store = db.createObjectStore('images', { keyPath: 'id' });
+        store.createIndex('setId', 'setId', { unique: false });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('打开图片词本数据库失败'));
+  });
+  return imageDbPromise;
+}
+
+function waitDbTransaction(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('图片词本数据库写入失败'));
+    tx.onabort = () => reject(tx.error ?? new Error('图片词本数据库写入被中止'));
+  });
+}
+
+/** 保存图片集元数据和每张原图；原图用 dataUrl 持久化。 */
+async function saveImageSetToDb(set) {
+  const db = await openImageDb();
+  const meta = {
+    id: set.id,
+    title: set.title,
+    createdAt: set.createdAt,
+    imageCount: set.images.length,
+    wordCount: set.wordCount,
+  };
+  const tx = db.transaction(['sets', 'images'], 'readwrite');
+  tx.objectStore('sets').put(meta);
+  for (const image of set.images) {
+    tx.objectStore('images').put({ ...image, setId: set.id });
+  }
+  await waitDbTransaction(tx);
+  return meta;
+}
+
+async function listImageSetsFromDb() {
+  const db = await openImageDb();
+  const tx = db.transaction('sets', 'readonly');
+  const request = tx.objectStore('sets').getAll();
+  const rows = await new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result ?? []);
+    request.onerror = () => reject(request.error ?? new Error('读取图片集失败'));
+  });
+  await waitDbTransaction(tx);
+  return rows.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+}
+
+async function getImageSetFromDb(id) {
+  const db = await openImageDb();
+  const tx = db.transaction(['sets', 'images'], 'readonly');
+  const metaRequest = tx.objectStore('sets').get(id);
+  const imagesRequest = tx.objectStore('images').index('setId').getAll(id);
+  const [meta, images] = await Promise.all([
+    new Promise((resolve, reject) => {
+      metaRequest.onsuccess = () => resolve(metaRequest.result ?? null);
+      metaRequest.onerror = () => reject(metaRequest.error ?? new Error('读取图片集失败'));
+    }),
+    new Promise((resolve, reject) => {
+      imagesRequest.onsuccess = () => resolve(imagesRequest.result ?? []);
+      imagesRequest.onerror = () => reject(imagesRequest.error ?? new Error('读取原图失败'));
+    }),
+  ]);
+  await waitDbTransaction(tx);
+  if (!meta) throw new Error('图片集不存在');
+  return { ...meta, images: images.sort((a, b) => (a.page ?? 0) - (b.page ?? 0)) };
 }
 
 function clampWord(word) {
@@ -689,6 +786,53 @@ function pickKeyForSource(sourceKey) {
 
 function isSourceMarked(sourceKey) {
   return Boolean(pickKeyForSource(sourceKey));
+}
+
+/** 在当前图片的 OCR 结果中找出原始单词框。 */
+function findOcrWordBoxes(ocr, sourceKeys) {
+  const keys = new Set((sourceKeys ?? []).filter(Boolean));
+  const out = [];
+  if (!ocr || !keys.size) return out;
+  for (const line of ocr.lines ?? []) {
+    for (const word of line.words ?? []) {
+      const key = wkey(word.text);
+      if (!keys.has(key)) continue;
+      const box = word.box;
+      if (!box) continue;
+      const signature = `${key}|${box.x}|${box.y}|${box.w}|${box.h}`;
+      if (out.some((item) => item.signature === signature)) continue;
+      out.push({ signature, text: word.text, box: { ...box } });
+    }
+  }
+  return out;
+}
+
+/** 把一张图片里所有已选词的原文位置展开成标记。 */
+function buildImageMarks(record) {
+  const marks = [];
+  for (const [key, pick] of record.selected ?? new Map()) {
+    const sourceKeys = pickSourceKeys(pick, key);
+    for (const hit of findOcrWordBoxes(record.ocr, sourceKeys)) {
+      marks.push({
+        word: pick.word,
+        original: pick.original ?? pick.word,
+        sourceText: hit.text,
+        sourceKeys,
+        box: hit.box,
+      });
+    }
+  }
+  return marks;
+}
+
+function sameBox(a, b) {
+  if (!a || !b) return false;
+  return (
+    Math.abs(Number(a.x) - Number(b.x)) < 0.5 &&
+    Math.abs(Number(a.y) - Number(b.y)) < 0.5 &&
+    Math.abs(Number(a.w) - Number(b.w)) < 0.5 &&
+    Math.abs(Number(a.h) - Number(b.h)) < 0.5
+  );
 }
 
 function addWords(words, { silent = false } = {}) {
@@ -1304,9 +1448,61 @@ async function loadBook() {
   }
 }
 
+function setBookView(view, { persist = true, load = true } = {}) {
+  const next = view === 'visual' ? 'visual' : 'words';
+  state.bookView = next;
+  if (persist) {
+    try { localStorage.setItem(BOOK_VIEW_KEY, next); } catch { /* 忽略存储失败 */ }
+  }
+  for (const btn of document.querySelectorAll('#bookViewSeg .seg-btn')) {
+    btn.classList.toggle('active', btn.dataset.bookView === next);
+  }
+  if (next === 'visual' && load && !state.bookImageSet && state.imageSets.length) {
+    void loadBookImageSet(state.bookImageSetId || state.imageSets[0].id);
+  } else {
+    renderBook();
+  }
+}
+
+async function loadImageSets() {
+  try {
+    state.imageSets = await listImageSetsFromDb();
+    if (!state.bookImageSetId && state.imageSets.length) state.bookImageSetId = state.imageSets[0].id;
+  } catch (error) {
+    console.warn('[图片词本] 读取图片集失败', error);
+    state.imageSets = [];
+  }
+  renderBook();
+}
+
+async function loadBookImageSet(id) {
+  if (!id || state.bookSetLoading) return;
+  state.bookSetLoading = true;
+  try {
+    const set = await getImageSetFromDb(id);
+    state.bookImageSet = set;
+    state.bookImageSetId = id;
+    state.bookImageIndex = 0;
+    state.bookActiveEntryId = null;
+    state.bookActiveSource = null;
+  } catch (error) {
+    toast(`读取图片词本失败：${error.message}`, 'error');
+  } finally {
+    state.bookSetLoading = false;
+    renderBook();
+  }
+}
+
 function renderBook() {
   const container = $('#bookList');
-  container.innerHTML = '';
+  const visual = $('#bookVisual');
+  const isVisual = state.bookView === 'visual';
+  if (container) {
+    container.innerHTML = '';
+    container.hidden = isVisual;
+  }
+  if (visual) visual.hidden = !isVisual;
+
   const filtered = state.book.filter((entry) => {
     if (state.bookFilter === 'new') return !entry.learned;
     if (state.bookFilter === 'learned') return entry.learned;
@@ -1314,6 +1510,12 @@ function renderBook() {
   });
   $('#bookCount').textContent = String(state.book.length);
   updateTabCounts();
+
+  if (isVisual) {
+    renderBookVisual(filtered);
+    return;
+  }
+
   if (!filtered.length) {
     const empty = document.createElement('div');
     empty.className = 'empty';
@@ -1334,9 +1536,14 @@ function renderBook() {
 
     const main = document.createElement('div');
     main.className = 'book-main';
-    const word = document.createElement('div');
-    word.className = `book-word${entry.learned ? ' done' : ''}`;
+    const word = document.createElement('button');
+    word.type = 'button';
+    word.className = `book-word${entry.learned ? ' done' : ''}${entry.sources?.length ? ' has-source' : ''}`;
     word.textContent = entry.word;
+    if (entry.sources?.length) {
+      word.title = '点击查看原文位置';
+      word.addEventListener('click', () => void focusBookEntry(entry));
+    }
     const meaning = document.createElement('div');
     meaning.className = 'book-meaning';
     meaning.textContent = entry.meanings?.length
@@ -1358,18 +1565,307 @@ function renderBook() {
   container.append(fragment);
 }
 
+function renderBookVisual(filtered) {
+  const select = $('#imageSetSelect');
+  if (!select) return;
+  const previous = state.bookImageSetId;
+  select.innerHTML = '';
+  for (const meta of state.imageSets) {
+    const option = document.createElement('option');
+    option.value = meta.id;
+    option.textContent = `${meta.title} · ${meta.imageCount} 图 / ${meta.wordCount} 词`;
+    select.append(option);
+  }
+  if (previous) select.value = previous;
+
+  if (!state.imageSets.length) {
+    $('#bookVisualList').innerHTML = '';
+    $('#bookImageWrap').hidden = true;
+    $('#bookVisualEmpty').hidden = false;
+    $('#bookVisualEmpty').textContent = '还没有图片词本。先在截图中选词，再点“保存图片集并建词本”。';
+    $('#bookVisualThumbs').innerHTML = '';
+    $('#imageSetMeta').textContent = '';
+    return;
+  }
+
+  if (!state.bookImageSet) {
+    if (!state.bookSetLoading) void loadBookImageSet(state.bookImageSetId || state.imageSets[0].id);
+    return;
+  }
+
+  const set = state.bookImageSet;
+  const entries = filtered.filter((entry) =>
+    (entry.sources ?? []).some((source) => source.setId === set.id),
+  );
+  renderBookVisualList(entries, set);
+  renderBookImage(set);
+}
+
+function renderBookVisualList(entries, set) {
+  const list = $('#bookVisualList');
+  list.innerHTML = '';
+  if (!entries.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = '这个图片集下还没有单词。';
+    list.append(empty);
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const entry of entries) {
+    const sources = (entry.sources ?? []).filter((source) => source.setId === set.id);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `book-visual-item${entry.id === state.bookActiveEntryId ? ' active' : ''}`;
+    const word = document.createElement('span');
+    word.className = 'book-visual-word';
+    word.textContent = entry.word;
+    const meaning = document.createElement('span');
+    meaning.className = 'book-visual-meaning';
+    meaning.textContent = entry.meanings?.length ? entry.meanings.join('；') : entry.posSummary || '（无释义）';
+    const count = document.createElement('span');
+    count.className = 'book-visual-count';
+    count.textContent = sources.length > 1 ? `${sources.length} 处` : '原文';
+    button.append(word, meaning, count);
+    button.addEventListener('click', () => void focusBookEntry(entry));
+    fragment.append(button);
+  }
+  list.append(fragment);
+}
+
+function renderBookVisualThumbs(set) {
+  const strip = $('#bookVisualThumbs');
+  strip.innerHTML = '';
+  set.images.forEach((image, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `book-thumb${index === state.bookImageIndex ? ' active' : ''}`;
+    button.title = image.name || `图片 ${index + 1}`;
+    const thumb = document.createElement('img');
+    thumb.src = image.dataUrl;
+    thumb.alt = '';
+    thumb.draggable = false;
+    button.append(thumb);
+    button.addEventListener('click', () => {
+      state.bookImageIndex = index;
+      state.bookActiveSource = null;
+      renderBook();
+    });
+    strip.append(button);
+  });
+}
+
+function renderBookImage(set) {
+  const image = set.images[state.bookImageIndex];
+  const wrap = $('#bookImageWrap');
+  const empty = $('#bookVisualEmpty');
+  if (!image) {
+    wrap.hidden = true;
+    empty.hidden = false;
+    empty.textContent = '这个图片集里没有可显示的原图。';
+    return;
+  }
+  wrap.hidden = false;
+  empty.hidden = true;
+  const img = $('#bookVisualImage');
+  if (img.dataset.imageId !== image.id) {
+    img.dataset.imageId = image.id;
+    img.src = image.dataUrl;
+  }
+  $('#imageSetMeta').textContent = `${set.title} · ${set.images.length} 张原图 · 第 ${state.bookImageIndex + 1} 张`;
+  renderBookVisualThumbs(set);
+  const draw = () => renderBookOverlay(set, image);
+  if (img.complete && img.naturalWidth) requestAnimationFrame(draw);
+  else img.onload = () => requestAnimationFrame(draw);
+}
+
+function renderBookOverlay(set, image) {
+  const overlay = $('#bookVisualOverlay');
+  overlay.innerHTML = '';
+  if (!image) return;
+  const width = image.width || 1;
+  const height = image.height || 1;
+  const active = state.bookActiveSource;
+  const marks = Array.isArray(image.marks) ? image.marks : [];
+  const activeMissing = active && active.imageId === image.id;
+
+  for (const mark of marks) {
+    const box = mark.box;
+    if (!box) continue;
+    const el = document.createElement('div');
+    el.className = `book-box${activeMissing && sameBox(active.box, box) ? ' active' : ''}`;
+    el.title = mark.sourceText || mark.word;
+    el.style.left = `${(box.x / width) * 100}%`;
+    el.style.top = `${(box.y / height) * 100}%`;
+    el.style.width = `${(box.w / width) * 100}%`;
+    el.style.height = `${(box.h / height) * 100}%`;
+    overlay.append(el);
+  }
+
+  if (activeMissing && !marks.some((mark) => sameBox(mark.box, active.box))) {
+    const box = active.box;
+    const el = document.createElement('div');
+    el.className = 'book-box active';
+    el.title = active.text || '';
+    el.style.left = `${(box.x / width) * 100}%`;
+    el.style.top = `${(box.y / height) * 100}%`;
+    el.style.width = `${(box.w / width) * 100}%`;
+    el.style.height = `${(box.h / height) * 100}%`;
+    overlay.append(el);
+  }
+}
+
+async function focusBookEntry(entry) {
+  const sources = Array.isArray(entry.sources) ? entry.sources : [];
+  if (!sources.length) {
+    toast('这个词没有保存原图来源', 'error');
+    return;
+  }
+  let source = sources.find((item) => item.setId === state.bookImageSetId) ?? sources[0];
+  if (!state.bookImageSet || state.bookImageSet.id !== source.setId) {
+    await loadBookImageSet(source.setId);
+  }
+  if (!state.bookImageSet) return;
+  setBookView('visual', { load: false });
+  source = (entry.sources ?? []).find((item) => item.setId === state.bookImageSet.id) ?? source;
+  state.bookActiveEntryId = entry.id;
+  state.bookActiveSource = source;
+  const index = state.bookImageSet.images.findIndex((image) => image.id === source.imageId);
+  state.bookImageIndex = index >= 0 ? index : 0;
+  renderBook();
+}
+
+async function createImageBook() {
+  saveActive();
+  if (!state.images.length) {
+    toast('先加载图片并识别文字', 'error');
+    return;
+  }
+  const selectedCount = state.images.reduce((sum, record) => sum + record.selected.size, 0);
+  if (!selectedCount) {
+    toast('先在图片上选几个单词', 'error');
+    return;
+  }
+  const defaultTitle = `图片词本 ${new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}`;
+  const rawTitle = window.prompt('给这个图片词本起个名字', defaultTitle);
+  const title = String(rawTitle ?? '').trim();
+  if (!title) return;
+
+  const setId = `imgset-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const createdAt = new Date().toISOString();
+  const setImages = [];
+  const itemsByKey = new Map();
+
+  for (const [index, record] of state.images.entries()) {
+    const imageName = `图片 ${index + 1}`;
+    const marks = buildImageMarks(record);
+    setImages.push({
+      id: record.id,
+      page: index + 1,
+      name: imageName,
+      dataUrl: record.dataUrl,
+      width: record.width,
+      height: record.height,
+      ocr: record.ocr,
+      marks,
+    });
+    for (const [key, pick] of record.selected) {
+      const result = record.results.get(key);
+      let item = itemsByKey.get(key);
+      if (!item) {
+        item = {
+          word: pick.word,
+          lemma: result?.lemma,
+          phonetic: result?.phonetic,
+          groups: result?.groups ?? [],
+          tags: result?.tags ?? [],
+          sources: [],
+        };
+        itemsByKey.set(key, item);
+      }
+      for (const hit of findOcrWordBoxes(record.ocr, pickSourceKeys(pick, key))) {
+        item.sources.push({
+          setId,
+          imageId: record.id,
+          imageName,
+          text: hit.text,
+          box: hit.box,
+        });
+      }
+    }
+  }
+
+  const items = [...itemsByKey.values()];
+  if (!items.length) {
+    toast('没有找到可加入词本的单词', 'error');
+    return;
+  }
+  const fullSet = {
+    id: setId,
+    title,
+    createdAt,
+    imageCount: setImages.length,
+    wordCount: items.length,
+    images: setImages,
+  };
+
+  try {
+    await saveImageSetToDb(fullSet);
+    const response = await api('/api/wordbook', { method: 'POST', body: { items } });
+    state.images.forEach((record, index) => {
+      record.imageSetId = setId;
+      record.imageName = `图片 ${index + 1}`;
+    });
+    state.imageSets = [
+      { id: setId, title, createdAt, imageCount: setImages.length, wordCount: items.length },
+      ...state.imageSets.filter((item) => item.id !== setId),
+    ];
+    state.bookImageSet = fullSet;
+    state.bookImageSetId = setId;
+    state.bookImageIndex = 0;
+    state.bookActiveEntryId = null;
+    state.bookActiveSource = null;
+    for (const item of items) state.addedKeys.add(wkey(item.word));
+    await loadBook();
+    setBookView('visual', { load: false });
+    const first = state.book.find((entry) =>
+      (entry.sources ?? []).some((source) => source.setId === setId),
+    );
+    if (first) await focusBookEntry(first);
+    const updated = response.updated?.length ?? 0;
+    toast(`已保存 ${setImages.length} 张原图，生成 ${items.length} 个词的图片词本${updated ? `，并补充 ${updated} 个已有词的原图来源` : ''}`, 'ok');
+  } catch (error) {
+    toast(`创建图片词本失败：${error.message}`, 'error');
+  }
+}
+
 async function addToBook(keys) {
   const items = [];
+  const record = activeImage();
   for (const key of keys) {
     const pick = state.selected.get(key);
     const result = state.results.get(key);
     const word = pick?.word ?? key;
+    const sources = [];
+    if (record?.imageSetId && record.ocr) {
+      const sourceKeys = pickSourceKeys(pick, key);
+      for (const hit of findOcrWordBoxes(record.ocr, sourceKeys)) {
+        sources.push({
+          setId: record.imageSetId,
+          imageId: record.id,
+          imageName: record.imageName ?? '原图',
+          text: hit.text,
+          box: hit.box,
+        });
+      }
+    }
     items.push({
       word,
       lemma: result?.lemma,
       phonetic: result?.phonetic,
       groups: result?.groups ?? [],
       tags: result?.tags ?? [],
+      sources,
     });
   }
   if (!items.length) return;
@@ -1630,6 +2126,15 @@ function bindEvents() {
     state.bookFilter = event.target.value;
     renderBook();
   });
+  for (const btn of document.querySelectorAll('#bookViewSeg .seg-btn')) {
+    btn.addEventListener('click', () => setBookView(btn.dataset.bookView));
+  }
+  const makeImageBook = $('#btnMakeImageBook');
+  if (makeImageBook) makeImageBook.addEventListener('click', () => void createImageBook());
+  const imageSetSelect = $('#imageSetSelect');
+  if (imageSetSelect) {
+    imageSetSelect.addEventListener('change', (event) => void loadBookImageSet(event.target.value));
+  }
   $('#btnClearBook').addEventListener('click', () => void clearBook());
   $('#btnExport').addEventListener('click', () => void openExportDialog());
   for (const radio of document.querySelectorAll('input[name="exportMode"]')) {
@@ -1669,7 +2174,12 @@ async function init() {
   } catch {
     /* 配置拿不到不影响主流程 */
   }
+  try {
+    if (localStorage.getItem(BOOK_VIEW_KEY) === 'visual') state.bookView = 'visual';
+  } catch { /* 忽略存储读取失败 */ }
   await loadBook();
+  await loadImageSets();
+  setBookView(state.bookView, { load: true, persist: false });
   renderCards();
 }
 
@@ -1715,4 +2225,8 @@ window.__snap = {
   setupOfflineDictionary,
   pickKeyForSource,
   syncHighlights,
+  setBookView,
+  loadImageSets,
+  createImageBook,
+  focusBookEntry,
 };

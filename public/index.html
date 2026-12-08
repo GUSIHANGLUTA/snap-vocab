@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>截图背单词 · Snap Vocab</title>
     <link rel="icon" href="/favicon.svg" />
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles.css?v=20261208b" />
   </head>
   <body>
     <header class="topbar">
@@ -98,11 +98,37 @@
             <button id="btnExport" class="btn tiny primary" type="button">导出到不背单词</button>
           </div>
         </div>
+        <div class="book-modebar">
+          <div class="seg" id="bookViewSeg">
+            <button class="seg-btn active" data-book-view="words" type="button">纯单词</button>
+            <button class="seg-btn" data-book-view="visual" type="button">图文点词</button>
+          </div>
+          <button id="btnMakeImageBook" class="btn tiny primary" type="button">保存图片集并建词本</button>
+        </div>
         <div class="book-list" id="bookList">
           <div class="empty">生词本还是空的。</div>
         </div>
+        <div class="book-visual" id="bookVisual" hidden>
+          <div class="book-visual-side">
+            <div class="book-visual-list" id="bookVisualList"></div>
+          </div>
+          <div class="book-visual-main">
+            <div class="book-visual-toolbar">
+              <select id="imageSetSelect" class="btn tiny"></select>
+              <span id="imageSetMeta" class="hint"></span>
+            </div>
+            <div class="book-visual-thumbs" id="bookVisualThumbs"></div>
+            <div class="book-visual-stage" id="bookVisualStage">
+              <div class="book-image-wrap" id="bookImageWrap" hidden>
+                <img id="bookVisualImage" alt="单词原文" />
+                <div class="overlay" id="bookVisualOverlay"></div>
+              </div>
+              <div class="empty" id="bookVisualEmpty"></div>
+            </div>
+          </div>
+        </div>
         <div class="book-foot">
-          <span class="hint" id="bookHint">数据只存在本机 data/words.json</span>
+          <span class="hint" id="bookHint">纯单词模式保留原列表；图文点词模式可定位原图和原词</span>
           <button id="btnClearBook" class="btn tiny ghost" type="button">清空生词本</button>
         </div>
       </section>
@@ -176,6 +202,6 @@
     </dialog>
 
     <div id="toast"></div>
-    <script type="module" src="/app.js?v=20261208"></script>
+    <script type="module" src="/app.js?v=20261208b"></script>
   </body>
 </html>

@@ -8,27 +8,17 @@
   'use strict';
 
   const BASE = new URL('./', document.currentScript.src);
-  const PUBLIC_DATA_BASE =
-    'https://fastly.jsdelivr.net/gh/GUSIHANGLUTA/snap-vocab@c19e1a6/ipad/data/';
-  const DATA_BASE =
-    location.hostname === 'gusihangluta.github.io'
-      ? new URL(PUBLIC_DATA_BASE)
-      : new URL('data/', BASE);
+  const DATA_BASE = new URL('data/', BASE);
   const nativeFetch = window.fetch.bind(window);
   const jsonCache = new Map();
   const dataUrlSizeCache = new Map();
   const DICT_CACHE = 'snap-vocab-ipad-v3';
-  const OCR_ASSETS = {
-    workerPath: 'https://fastly.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js',
-    corePath: 'https://fastly.jsdelivr.net/npm/tesseract.js-core@7.0.0/tesseract-core-lstm.wasm.js',
-    langPath: 'https://unpkg.com/@tesseract.js-data/eng@1.0.0/4.0.0_best_int',
-  };
   const DICT_CORE_ASSETS = [
-    'catalog.json',
-    'forms.json.gz',
-    'lemmas.json.gz',
-    'words.json.gz',
-    'common.json.gz',
+    'data/catalog.json',
+    'data/forms.json.gz',
+    'data/lemmas.json.gz',
+    'data/words.json.gz',
+    'data/common.json.gz',
   ];
   const WORD_KEY = 'snap-vocab:ipad:wordbook:v1';
   const INSTALL_TIP_KEY = 'snap-vocab:ipad:install-tip-dismissed:v1';
@@ -368,7 +358,7 @@
 
     async ensure() {
       if (!this.catalogPromise) {
-        this.catalogPromise = nativeFetch(new URL('catalog.json', DATA_BASE))
+        this.catalogPromise = nativeFetch(new URL('data/catalog.json', BASE))
           .then((response) => {
             if (!response.ok) throw new Error(`词库目录加载失败（HTTP ${response.status}）`);
             return response.json();
@@ -628,6 +618,27 @@
     return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   }
 
+  function mergeSourceLists(current, incoming) {
+    const out = [];
+    const seen = new Set();
+    for (const source of [...(Array.isArray(current) ? current : []), ...(Array.isArray(incoming) ? incoming : [])]) {
+      if (!source || typeof source !== 'object') continue;
+      const key = JSON.stringify([
+        source.setId ?? '',
+        source.imageId ?? '',
+        source.text ?? '',
+        source.box?.x ?? '',
+        source.box?.y ?? '',
+        source.box?.w ?? '',
+        source.box?.h ?? '',
+      ]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(source);
+    }
+    return out.slice(0, 500);
+  }
+
   class LocalWordbook {
     load() {
       try {
@@ -662,11 +673,19 @@
       const existing = new Map(store.entries.map((entry) => [normalizeKey(entry.word), entry]));
       const added = [];
       const duplicate = [];
+      const updated = [];
       for (const input of inputs.slice(0, 500)) {
         const word = String(input.word ?? '').trim().replace(/\s+/g, ' ');
         const key = normalizeKey(word);
         if (!key) continue;
+        const incomingSources = Array.isArray(input.sources) ? input.sources : [];
         if (existing.has(key)) {
+          const entry = existing.get(key);
+          const merged = mergeSourceLists(entry.sources, incomingSources);
+          if (merged.length !== (Array.isArray(entry.sources) ? entry.sources.length : 0)) {
+            entry.sources = merged;
+            updated.push(word);
+          }
           duplicate.push(word);
           continue;
         }
@@ -682,13 +701,14 @@
           addedAt: nowIso(),
           learned: false,
           note: input.note,
+          sources: mergeSourceLists([], incomingSources),
         };
         store.entries.push(entry);
         existing.set(key, entry);
         added.push(entry);
       }
-      if (added.length) this.save(store);
-      return { added, duplicate, total: store.entries.length };
+      if (added.length || updated.length) this.save(store);
+      return { added, duplicate, updated, total: store.entries.length };
     }
 
     remove(ids) {
@@ -723,74 +743,6 @@
       return count;
     }
   }
-
-  const PAGE_DB_NAME = 'snap-vocab-ipad-pages';
-  const PAGE_STORE = 'pages';
-  const ACTIVE_PAGE_KEY = 'snap-vocab:ipad:active-page:v1';
-  let pageDbPromise = null;
-
-  function openPageDb() {
-    if (!('indexedDB' in window)) return Promise.reject(new Error('当前浏览器不支持 IndexedDB'));
-    if (!pageDbPromise) {
-      pageDbPromise = new Promise((resolve, reject) => {
-        const request = indexedDB.open(PAGE_DB_NAME, 1);
-        request.onupgradeneeded = () => {
-          const db = request.result;
-          if (!db.objectStoreNames.contains(PAGE_STORE)) {
-            const store = db.createObjectStore(PAGE_STORE, { keyPath: 'id' });
-            store.createIndex('order', 'order', { unique: false });
-          }
-        };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error ?? new Error('页面数据库打开失败'));
-      });
-    }
-    return pageDbPromise;
-  }
-
-  async function withPageStore(mode, task) {
-    const db = await openPageDb();
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction(PAGE_STORE, mode);
-      const store = transaction.objectStore(PAGE_STORE);
-      let result;
-      try {
-        result = task(store);
-      } catch (error) {
-        reject(error);
-        return;
-      }
-      transaction.oncomplete = () => resolve(result);
-      transaction.onerror = () => reject(transaction.error ?? new Error('页面保存失败'));
-      transaction.onabort = () => reject(transaction.error ?? new Error('页面保存被中止'));
-    });
-  }
-
-  window.__snapPagePersistence = {
-    async listPages() {
-      const db = await openPageDb();
-      return new Promise((resolve, reject) => {
-        const transaction = db.transaction(PAGE_STORE, 'readonly');
-        const request = transaction.objectStore(PAGE_STORE).getAll();
-        request.onsuccess = () => resolve(request.result ?? []);
-        request.onerror = () => reject(request.error ?? new Error('页面读取失败'));
-      });
-    },
-    async savePage(page) {
-      await withPageStore('readwrite', (store) => store.put(page));
-    },
-    async deletePage(id) {
-      if (!id) return;
-      await withPageStore('readwrite', (store) => store.delete(id));
-    },
-    async setActiveId(id) {
-      if (id) localStorage.setItem(ACTIVE_PAGE_KEY, id);
-      else localStorage.removeItem(ACTIVE_PAGE_KEY);
-    },
-    async getActiveId() {
-      return localStorage.getItem(ACTIVE_PAGE_KEY);
-    },
-  };
 
   function stamp(date = new Date()) {
     const pad = (value) => String(value).padStart(2, '0');
@@ -851,9 +803,9 @@
         : [...'abcdefghijklmnopqrstuvwxyz_'];
     const files = [
       ...DICT_CORE_ASSETS,
-      ...buckets.map((bucket) => `dict-${bucket}.json.gz`),
+      ...buckets.map((bucket) => `data/dict-${bucket}.json.gz`),
     ];
-    return [...new Set(files)].map((file) => new URL(file, DATA_BASE).href);
+    return [...new Set(files)].map((file) => new URL(file, BASE).href);
   }
 
   async function inspectDictionaryCache() {
@@ -1109,10 +1061,9 @@
     if (ocrWorker) return ocrWorker;
     if (!ocrWorkerPromise) {
       ocrWorkerPromise = window.Tesseract.createWorker('eng', 1, {
-        workerPath: OCR_ASSETS.workerPath,
-        // CDN 提供正确 MIME 与更快的分发；固定使用标准 LSTM 内核以兼容旧款 iPad。
-        corePath: OCR_ASSETS.corePath,
-        langPath: OCR_ASSETS.langPath,
+        workerPath: new URL('vendor/tesseract/worker.min.js', BASE).href,
+        corePath: new URL('vendor/tesseract-core', BASE).href,
+        langPath: new URL('vendor/tesseract-lang', BASE).href,
         gzip: true,
         logger: (message) => {
           if (message.status && window.__snapIpadBridge?.setProgress) {
@@ -1567,21 +1518,10 @@
 
   function rewriteIpadHelp() {
     for (const item of document.querySelectorAll('#helpDialog .steps li')) {
-      if (item.dataset.ipadHelpReady === '1') continue;
-      let replacement = null;
       if (item.textContent?.startsWith('iPad 上：')) {
-        replacement =
+        item.textContent =
           'iPad 独立版：直接从相册选择截图即可；OCR、查词和生词本都在 iPad 本机完成，不依赖电脑。';
-      } else if (item.textContent?.startsWith('可以连续贴多张')) {
-        replacement =
-          '可以连续加入多张截图。每一页的图片、识别结果和选词都会独立保存在当前 iPad，刷新或重新打开后仍可切回。';
-      } else if (item.textContent?.startsWith('卡片会给出')) {
-        replacement =
-          '卡片会给出音标、按词性分组的中文释义、考试标签和原形。若遇到 runs 这类三单词，点“改为原型 run”会自动替换并重新查词；识别词首尾残留的标点也会自动去掉。';
       }
-      if (!replacement) continue;
-      item.dataset.ipadHelpReady = '1';
-      item.textContent = replacement;
     }
     const box = document.querySelector('#lanBox');
     if (box && !box.dataset.ipadReady) {
