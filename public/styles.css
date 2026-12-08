@@ -190,6 +190,7 @@ ul { padding: 0; list-style: none; }
 }
 .hit:hover { background: rgba(37, 99, 235, 0.18); border-color: rgba(37, 99, 235, 0.55); }
 .hit.sel { background: rgba(37, 99, 235, 0.28); border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18); }
+.hit.locate { background: rgba(220, 38, 38, 0.22); border-color: var(--danger); box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.20); }
 
 .text-view { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .text-layer {
@@ -208,6 +209,7 @@ ul { padding: 0; list-style: none; }
 .text-layer .w { border-radius: 3px; cursor: pointer; }
 .text-layer .w:hover { background: #e8efff; }
 .text-layer .w.sel { background: #c7dbff; }
+.text-layer .w.locate { background: #fecaca; color: #991b1b; box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.2); }
 
 .shot-foot {
   display: flex;
@@ -299,6 +301,9 @@ ul { padding: 0; list-style: none; }
 .cards { flex: 1; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
 .empty { color: var(--ink-3); font-size: 13px; text-align: center; padding: 24px 10px; }
 
+.card.card-locatable { cursor: pointer; }
+.card.card-locatable .card-word,
+.card.card-locatable button { cursor: pointer; }
 .card {
   border: 1px solid var(--line);
   border-radius: 12px;

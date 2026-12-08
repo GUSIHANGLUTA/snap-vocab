@@ -46,6 +46,9 @@ const state = {
   results: new Map(),
   addedKeys: new Set(),
   pendingKeys: new Set(),
+  /** 当前定位的原词 key 与图片，用于同屏学习里点卡片找原文 */
+  locatedKeys: new Set(),
+  locatedImageId: null,
   book: [],
   bookFilter: 'all',
   /** 生词本视图：纯单词 / 图文点词 */
@@ -709,7 +712,7 @@ function renderOverlay() {
       if (!key) continue;
       const el = document.createElement('button');
       el.type = 'button';
-      el.className = `hit${isSourceMarked(key) ? ' sel' : ''}`;
+      el.className = `hit${isSourceMarked(key) ? ' sel' : ''}${isLocated(key) ? ' locate' : ''}`;
       el.dataset.key = key;
       el.title = word.text;
       el.style.left = `${(word.box.x / width) * 100}%`;
@@ -737,7 +740,7 @@ function renderTextLayer() {
         if (index > 0) p.append(' ');
         const span = document.createElement('span');
         const key = wkey(word.text);
-        span.className = `w${isSourceMarked(key) ? ' sel' : ''}`;
+        span.className = `w${isSourceMarked(key) ? ' sel' : ''}${isLocated(key) ? ' locate' : ''}`;
         span.dataset.key = key;
         span.textContent = word.text;
         p.append(span);
@@ -786,6 +789,48 @@ function pickKeyForSource(sourceKey) {
 
 function isSourceMarked(sourceKey) {
   return Boolean(pickKeyForSource(sourceKey));
+}
+
+function isLocated(sourceKey) {
+  return state.locatedImageId === state.activeId && state.locatedKeys.has(sourceKey);
+}
+
+/** 在同屏学习里点击选词卡片，定位到该词在截图/文本中的原位置。 */
+async function locatePick(key) {
+  const pick = state.selected.get(key);
+  if (!pick) return;
+  const sourceKeys = pickSourceKeys(pick, key);
+  if (!sourceKeys.length) {
+    toast('这个词没有原文位置', 'error');
+    return;
+  }
+  let target = activeImage();
+  let hits = findOcrWordBoxes(target?.ocr, sourceKeys);
+  if (!hits.length) {
+    target = state.images.find((record) => findOcrWordBoxes(record.ocr, sourceKeys).length > 0);
+    if (!target) {
+      toast('没有找到这个词在原文中的位置', 'error');
+      return;
+    }
+    saveActive();
+    loadActive(target);
+    hits = findOcrWordBoxes(target.ocr, sourceKeys);
+  }
+  if (!hits.length) {
+    toast('没有找到这个词在原文中的位置', 'error');
+    return;
+  }
+  state.locatedImageId = target.id;
+  state.locatedKeys = new Set(sourceKeys);
+  if (state.view !== 'image') switchView('image');
+  syncHighlights();
+  const first = hits[0];
+  requestAnimationFrame(() => {
+    const selectorKey = first.text ? wkey(first.text) : sourceKeys[0];
+    const hit = [...document.querySelectorAll('#overlay .hit')].find((el) => el.dataset.key === selectorKey);
+    hit?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+  });
+  toast(`已定位到原文：${first.text}`);
 }
 
 /** 在当前图片的 OCR 结果中找出原始单词框。 */
@@ -1155,9 +1200,11 @@ function startEditWord(key, el) {
 function syncHighlights() {
   for (const el of document.querySelectorAll('#overlay .hit')) {
     el.classList.toggle('sel', isSourceMarked(el.dataset.key));
+    el.classList.toggle('locate', isLocated(el.dataset.key));
   }
   for (const el of document.querySelectorAll('#textLayer .w')) {
     el.classList.toggle('sel', isSourceMarked(el.dataset.key));
+    el.classList.toggle('locate', isLocated(el.dataset.key));
   }
   $('#pickedCount').textContent = String(state.selected.size);
   // 缩略图上的计数跟着变（其它图不用重绘）
@@ -1193,8 +1240,20 @@ function createChip(text, className = '') {
 function buildCard(key) {
   const pick = state.selected.get(key);
   const card = document.createElement('article');
-  card.className = 'card';
+  card.className = 'card card-locatable';
   card.dataset.key = key;
+  card.tabIndex = 0;
+  card.title = '点击卡片定位原文；点击单词文字可改词';
+  card.addEventListener('click', (event) => {
+    if (event.target.closest('button, input, textarea, a')) return;
+    void locatePick(key);
+  });
+  card.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      void locatePick(key);
+    }
+  });
 
   const head = document.createElement('div');
   head.className = 'card-head';
@@ -1231,6 +1290,13 @@ function buildCard(key) {
   speak.title = '朗读';
   speak.textContent = '🔊';
   speak.addEventListener('click', () => speakWord(pick?.word ?? key));
+  const locate = document.createElement('button');
+  locate.type = 'button';
+  locate.className = 'icon-btn';
+  locate.dataset.act = 'locate';
+  locate.title = '定位原文';
+  locate.textContent = '⌖';
+  locate.addEventListener('click', () => void locatePick(key));
   const edit = document.createElement('button');
   edit.type = 'button';
   edit.className = 'icon-btn';
@@ -1240,7 +1306,7 @@ function buildCard(key) {
   edit.addEventListener('click', () => startEditWord(key, wordEl));
   const spacer = document.createElement('span');
   spacer.className = 'spacer';
-  head.append(spacer, edit, speak);
+  head.append(spacer, locate, edit, speak);
   card.append(head);
 
   const meta = document.createElement('div');
@@ -2224,7 +2290,10 @@ window.__snap = {
   speakWord,
   setupOfflineDictionary,
   pickKeyForSource,
+  locatePick,
   syncHighlights,
+  renderOverlay,
+  renderTextLayer,
   setBookView,
   loadImageSets,
   createImageBook,
