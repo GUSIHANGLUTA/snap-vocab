@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>截图背单词 · Snap Vocab</title>
     <link rel="icon" href="/favicon.svg" />
-    <link rel="stylesheet" href="/styles.css?v=20261208c" />
+    <link rel="stylesheet" href="/styles.css?v=20261208d" />
   </head>
   <body>
     <header class="topbar">
@@ -103,6 +103,8 @@
             <button class="seg-btn active" data-book-view="words" type="button">纯单词</button>
             <button class="seg-btn" data-book-view="visual" type="button">图文点词</button>
           </div>
+          <select id="bookFolderSelect" class="btn tiny"></select>
+          <button id="btnDeleteBookFolder" class="btn tiny danger" type="button">删除词本</button>
           <button id="btnMakeImageBook" class="btn tiny primary" type="button">保存图片集并建词本</button>
         </div>
         <div class="book-list" id="bookList">
@@ -114,7 +116,6 @@
           </div>
           <div class="book-visual-main">
             <div class="book-visual-toolbar">
-              <select id="imageSetSelect" class="btn tiny"></select>
               <span id="imageSetMeta" class="hint"></span>
             </div>
             <div class="book-visual-thumbs" id="bookVisualThumbs"></div>
@@ -202,6 +203,6 @@
     </dialog>
 
     <div id="toast"></div>
-    <script type="module" src="/app.js?v=20261208c"></script>
+    <script type="module" src="/app.js?v=20261208d"></script>
   </body>
 </html>

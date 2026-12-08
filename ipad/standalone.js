@@ -735,6 +735,66 @@
       return changed;
     }
 
+    /** 修改一个词条的文字；若目标词已存在则合并原图来源。 */
+    rename(id, newWord, extra = {}) {
+      const store = this.load();
+      const entry = store.entries.find((item) => item.id === id);
+      const word = String(newWord ?? '').trim().replace(/\s+/g, ' ');
+      const key = normalizeKey(word);
+      if (!entry || !key) return 0;
+      const duplicate = store.entries.find(
+        (item) => item.id !== id && normalizeKey(item.word) === key,
+      );
+      if (duplicate) {
+        duplicate.sources = mergeSourceLists(duplicate.sources, entry.sources);
+        if (extra.phonetic !== undefined) duplicate.phonetic = extra.phonetic;
+        if (extra.posSummary !== undefined) duplicate.posSummary = extra.posSummary;
+        if (extra.meanings !== undefined) duplicate.meanings = extra.meanings;
+        if (extra.tags !== undefined) duplicate.tags = extra.tags;
+        if (extra.lemma !== undefined) duplicate.lemma = extra.lemma;
+        store.entries = store.entries.filter((item) => item.id !== id);
+      } else {
+        entry.word = word;
+        if (extra.phonetic !== undefined) entry.phonetic = extra.phonetic;
+        if (extra.posSummary !== undefined) entry.posSummary = extra.posSummary;
+        if (extra.meanings !== undefined) entry.meanings = extra.meanings;
+        if (extra.tags !== undefined) entry.tags = extra.tags;
+        if (extra.lemma !== undefined) entry.lemma = extra.lemma;
+      }
+      this.save(store);
+      return 1;
+    }
+
+    /** 删除某个图片集或其中某张图片带来的原图来源。 */
+    removeBySource(setId, imageId = null) {
+      const store = this.load();
+      let removed = 0;
+      let updated = 0;
+      const kept = [];
+      for (const entry of store.entries) {
+        const sources = Array.isArray(entry.sources) ? entry.sources : [];
+        const next = sources.filter((source) =>
+          source.setId !== setId || (imageId && source.imageId !== imageId),
+        );
+        if (next.length === sources.length) {
+          kept.push(entry);
+          continue;
+        }
+        if (!next.length) {
+          removed += 1;
+          continue;
+        }
+        entry.sources = next;
+        updated += 1;
+        kept.push(entry);
+      }
+      if (removed || updated) {
+        store.entries = kept;
+        this.save(store);
+      }
+      return { removed, updated, total: kept.length };
+    }
+
     clear() {
       const store = this.load();
       const count = store.entries.length;
@@ -1389,10 +1449,22 @@
       if (method === 'PATCH') {
         const ids = Array.isArray(body.ids) ? body.ids.filter((id) => typeof id === 'string') : [];
         if (!ids.length) return jsonResponse({ error: 'bad_request', message: '缺少 ids' }, 400);
+        if (typeof body.word === 'string') {
+          const found = await dict.lookup(body.word);
+          const changed = wordbook.rename(ids[0], body.word, {
+            lemma: found.lemma,
+            phonetic: found.phonetic,
+            posSummary: found.groups?.length ? summarizeGroups(found.groups) : '',
+            meanings: found.groups?.length ? flattenMeanings(found.groups) : [],
+            tags: found.tags,
+          });
+          return jsonResponse({ changed, count: wordbook.count() });
+        }
         const changed = wordbook.patch(ids, { learned: body.learned, note: body.note });
         return jsonResponse({ changed, count: wordbook.count() });
       }
       if (method === 'DELETE') {
+        if (body.setId) return jsonResponse({ ...wordbook.removeBySource(body.setId, body.imageId ?? null), count: wordbook.count() });
         if (body.all) return jsonResponse({ removed: wordbook.clear(), count: 0 });
         const ids = Array.isArray(body.ids) ? body.ids.filter((id) => typeof id === 'string') : [];
         if (!ids.length) return jsonResponse({ error: 'bad_request', message: '缺少 ids' }, 400);
